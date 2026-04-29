@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { calculatePlayingHandicap } from '@/lib/handicap';
+import { calculatePlayingHandicap, resolvePlayingHandicap } from '@/lib/handicap';
 
 interface Player {
   _id: string;
@@ -38,6 +38,7 @@ interface FutureEvent {
   cr: number | null;
   par: number;
   handicapAllowance: number;
+  playingHandicapOverride: number | null;
 }
 
 export default function Teams() {
@@ -276,6 +277,7 @@ export default function Teams() {
           playerId: string;
           handicap?: number;
           tee?: string;
+          playingHandicapOverride?: number;
         }
         interface EventTeam {
           _id: string;
@@ -317,17 +319,17 @@ export default function Teams() {
                   const selectedTee = m.tee ? allTees.find(t => t.name === m.tee) : null;
                   
                   const currentHcp = m.handicap ?? playerHandicap;
-                  let currentPlayingHcp: number | null = null;
-                  
-                  if (selectedTee) {
-                    currentPlayingHcp = calculatePlayingHandicap(
-                      currentHcp,
-                      selectedTee.slope,
-                      selectedTee.cr,
-                      coursePar,
-                      handicapAllowance
-                    );
-                  }
+                  const memberOverride = typeof m.playingHandicapOverride === 'number'
+                    ? m.playingHandicapOverride
+                    : null;
+                  const resolved = resolvePlayingHandicap({
+                    override: memberOverride,
+                    handicapIndex: currentHcp,
+                    slope: selectedTee?.slope ?? null,
+                    courseRating: selectedTee?.cr ?? null,
+                    par: coursePar,
+                    handicapAllowance,
+                  });
 
                   playerFutureEvents.push({
                     _id: event._id,
@@ -337,12 +339,13 @@ export default function Teams() {
                     teamName: team.name,
                     memberIndex,
                     currentHandicap: currentHcp,
-                    currentPlayingHcp,
+                    currentPlayingHcp: resolved.value,
                     tee: m.tee || null,
                     slope: selectedTee?.slope || null,
                     cr: selectedTee?.cr || null,
                     par: coursePar,
-                    handicapAllowance
+                    handicapAllowance,
+                    playingHandicapOverride: memberOverride
                   });
                 }
               });
@@ -1003,7 +1006,8 @@ export default function Teams() {
                     {futureEvents.map((event) => {
                       const eventKey = `${event._id}-${event.teamId}-${event.memberIndex}`;
                       const newHcpValue = handicapToUpdate ? parseFloat(handicapToUpdate.newHandicap.replace(',', '.')) : NaN;
-                      const newPlayingHcp = event.slope && event.cr && !isNaN(newHcpValue)
+                      const hasOverride = event.playingHandicapOverride !== null;
+                      const newPlayingHcp = !hasOverride && event.slope && event.cr && !isNaN(newHcpValue)
                         ? calculatePlayingHandicap(newHcpValue, event.slope, event.cr, event.par, event.handicapAllowance)
                         : null;
                       return (
@@ -1022,7 +1026,11 @@ export default function Teams() {
                             <div className="text-xs text-gray-400">
                               {new Date(event.date).toLocaleDateString()} • Team: {event.teamName}
                             </div>
-                            {event.tee ? (
+                            {hasOverride ? (
+                              <div className="text-xs text-gray-400 mt-1">
+                                Manual PHCP: {event.playingHandicapOverride}
+                              </div>
+                            ) : event.tee ? (
                               <div className="text-xs text-gray-400 mt-1">
                                 Playing HCP: {event.currentPlayingHcp}
                                 {newPlayingHcp !== null && newPlayingHcp !== event.currentPlayingHcp && (

@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { calculateEffectiveHandicap, calculatePlayingHandicap } from '@/lib/handicap';
+import { calculateEffectiveHandicap, resolvePlayingHandicap } from '@/lib/handicap';
 import { calculateScore } from '@/lib/scoring';
 
 interface Player {
@@ -17,6 +17,7 @@ interface EventTeamMember {
   playerId: string;
   isCaptain: boolean;
   tee?: string;
+  playingHandicapOverride?: number;
 }
 
 interface EventTeam {
@@ -144,40 +145,42 @@ export default function EditMatch({ params }: { params: { id: string; matchId: s
         const playersResponse = await fetch('/api/players');
         const playersData = playersResponse.ok ? await playersResponse.json() : [];
         
-        // Helper function to calculate playing handicap
+        // Helper function to resolve playing handicap honoring per-event override
         const getPlayingHandicap = (
           handicapIndex: number,
           gender: 'Male' | 'Female',
-          teeName?: string
+          teeName: string | undefined,
+          override: number | null
         ): number => {
-          if (!teeName || !eventData.course) return handicapIndex;
-          
-          const tees = gender === 'Female' ? eventData.course.womenTees : eventData.course.menTees;
-          const tee = tees?.find((t: CourseTee) => t.name === teeName);
-          
-          if (!tee) return handicapIndex;
-          
-          const coursePar = eventData.course.holes?.reduce((sum: number, h: CourseHole) => sum + h.par, 0) || 72;
-          
-          return calculatePlayingHandicap(
+          const tees = gender === 'Female' ? eventData.course?.womenTees : eventData.course?.menTees;
+          const tee = teeName ? tees?.find((t: CourseTee) => t.name === teeName) : undefined;
+          const coursePar = eventData.course?.holes?.reduce((sum: number, h: CourseHole) => sum + h.par, 0) || null;
+
+          const resolved = resolvePlayingHandicap({
+            override,
             handicapIndex,
-            tee.slope,
-            tee.cr,
-            coursePar,
-            eventData.handicapAllowance || 100
-          );
+            slope: tee?.slope ?? null,
+            courseRating: tee?.cr ?? null,
+            par: coursePar,
+            handicapAllowance: eventData.handicapAllowance || 100,
+          });
+
+          return resolved.value ?? handicapIndex;
         };
-        
+
         // Create player options from event teams - playerId references Player collection directly
         const allPlayers: PlayerOption[] = [];
         const processedPlayerIds = new Set<string>();
-        
+
         eventData.teams.forEach((eventTeam: EventTeam) => {
           eventTeam.members.forEach((member: EventTeamMember) => {
             const player = playersData.find((p: Player) => p._id === member.playerId);
-            
+
             if (player && !processedPlayerIds.has(member.playerId)) {
-              const playingHcp = getPlayingHandicap(player.handicap, player.gender, member.tee);
+              const memberOverride = typeof member.playingHandicapOverride === 'number'
+                ? member.playingHandicapOverride
+                : null;
+              const playingHcp = getPlayingHandicap(player.handicap, player.gender, member.tee, memberOverride);
               allPlayers.push({
                 name: player.name,
                 teamName: eventTeam.name,
