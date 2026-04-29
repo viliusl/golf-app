@@ -1,4 +1,4 @@
-import { calculateEffectiveHandicap } from '../handicap';
+import { calculateEffectiveHandicap, resolvePlayingHandicap } from '../handicap';
 
 describe('calculateEffectiveHandicap', () => {
   // Test case 1: Equal handicaps - no strokes given
@@ -56,4 +56,45 @@ describe('calculateEffectiveHandicap', () => {
     expect(calculateEffectiveHandicap(0, 5, 5)).toEqual([0, 1]);
     expect(calculateEffectiveHandicap(0, 5, 6)).toEqual([0, 0]);
   });
-}); 
+});
+
+describe('resolvePlayingHandicap', () => {
+  const fullInputs = {
+    handicapIndex: 18,
+    slope: 113,
+    courseRating: 72,
+    par: 72,
+    handicapAllowance: 100,
+  };
+
+  test('returns the override value as manual when set', () => {
+    expect(resolvePlayingHandicap({ ...fullInputs, override: 12 })).toEqual({ value: 12, isManual: true });
+    // Override is honored even if other inputs are missing
+    expect(resolvePlayingHandicap({
+      override: 7,
+      handicapIndex: 20,
+      handicapAllowance: 100,
+    })).toEqual({ value: 7, isManual: true });
+    // Zero is a valid override
+    expect(resolvePlayingHandicap({ ...fullInputs, override: 0 })).toEqual({ value: 0, isManual: true });
+  });
+
+  test('falls back to formula when override is absent and inputs are present', () => {
+    expect(resolvePlayingHandicap({ ...fullInputs, override: null })).toEqual({ value: 18, isManual: false });
+    expect(resolvePlayingHandicap(fullInputs)).toEqual({ value: 18, isManual: false });
+  });
+
+  test('returns null when override absent and inputs incomplete', () => {
+    expect(resolvePlayingHandicap({
+      handicapIndex: 18,
+      handicapAllowance: 100,
+    })).toEqual({ value: null, isManual: false });
+    expect(resolvePlayingHandicap({
+      override: null,
+      handicapIndex: 18,
+      slope: 113,
+      par: 72,
+      handicapAllowance: 100,
+    })).toEqual({ value: null, isManual: false });
+  });
+});

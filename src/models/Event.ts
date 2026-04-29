@@ -79,6 +79,10 @@ const TeamMemberSchema = new mongoose.Schema({
   tee: {
     type: String,
     trim: true
+  },
+  playingHandicapOverride: {
+    type: Number,
+    default: undefined
   }
 }, { _id: false });
 

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { Player } from '@/app/api/players/route';
 import { Match as MatchType } from '@/app/api/matches/route';
 import Link from 'next/link';
-import { calculatePlayingHandicap } from '@/lib/handicap';
+import { calculatePlayingHandicap, resolvePlayingHandicap } from '@/lib/handicap';
 import CourseView from '@/components/CourseView';
 
 // Event team member - references Player collection with handicap snapshot
@@ -13,6 +13,7 @@ interface EventTeamMember {
   isCaptain: boolean;
   handicap?: number;
   tee?: string;
+  playingHandicapOverride?: number;
 }
 
 interface EventTeam {
@@ -91,6 +92,7 @@ interface FutureEvent {
   cr: number | null;
   par: number;
   handicapAllowance: number;
+  playingHandicapOverride: number | null;
 }
 
 export default function EventDetails({ params }: { params: { id: string } }) {
@@ -127,6 +129,9 @@ export default function EventDetails({ params }: { params: { id: string } }) {
     gender: 'Male' | 'Female';
     teamId: string;
     memberIndex: number;
+    currentOverride: number | null;
+    useManualPhcp: boolean;
+    manualPhcp: string;
   } | null>(null);
   const [futureEvents, setFutureEvents] = useState<FutureEvent[]>([]);
   const [selectedEventIds, setSelectedEventIds] = useState<Set<string>>(new Set());
@@ -485,8 +490,12 @@ export default function EventDetails({ params }: { params: { id: string } }) {
     currentHandicap: number,
     gender: 'Male' | 'Female',
     teamId: string,
-    memberIndex: number
+    memberIndex: number,
+    currentOverride: number | null,
+    suggestedManualPhcp: number | null
   ) => {
+    const useManualPhcp = currentOverride !== null;
+    const manualSeed = currentOverride ?? suggestedManualPhcp ?? currentHandicap;
     setHandicapToUpdate({
       playerId,
       name,
@@ -494,7 +503,10 @@ export default function EventDetails({ params }: { params: { id: string } }) {
       newHandicap: currentHandicap.toString(),
       gender,
       teamId,
-      memberIndex
+      memberIndex,
+      currentOverride,
+      useManualPhcp,
+      manualPhcp: manualSeed.toString()
     });
     setFutureEvents([]);
     setSelectedEventIds(new Set());
@@ -513,6 +525,7 @@ export default function EventDetails({ params }: { params: { id: string } }) {
           playerId: string;
           handicap?: number;
           tee?: string;
+          playingHandicapOverride?: number;
         }
         interface EventTeam {
           _id: string;
@@ -557,17 +570,17 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                   const selectedTee = member.tee ? allTees.find(t => t.name === member.tee) : null;
                   
                   const currentHcp = member.handicap ?? currentHandicap;
-                  let currentPlayingHcp: number | null = null;
-                  
-                  if (selectedTee) {
-                    currentPlayingHcp = calculatePlayingHandicap(
-                      currentHcp,
-                      selectedTee.slope,
-                      selectedTee.cr,
-                      coursePar,
-                      handicapAllowance
-                    );
-                  }
+                  const memberOverride = typeof member.playingHandicapOverride === 'number'
+                    ? member.playingHandicapOverride
+                    : null;
+                  const resolved = resolvePlayingHandicap({
+                    override: memberOverride,
+                    handicapIndex: currentHcp,
+                    slope: selectedTee?.slope ?? null,
+                    courseRating: selectedTee?.cr ?? null,
+                    par: coursePar,
+                    handicapAllowance,
+                  });
 
                   playerFutureEvents.push({
                     _id: evt._id,
@@ -577,12 +590,13 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                     teamName: team.name,
                     memberIndex: idx,
                     currentHandicap: currentHcp,
-                    currentPlayingHcp,
+                    currentPlayingHcp: resolved.value,
                     tee: member.tee || null,
                     slope: selectedTee?.slope || null,
                     cr: selectedTee?.cr || null,
                     par: coursePar,
-                    handicapAllowance
+                    handicapAllowance,
+                    playingHandicapOverride: memberOverride
                   });
                 }
               });
@@ -623,6 +637,16 @@ export default function EventDetails({ params }: { params: { id: string } }) {
       return;
     }
 
+    let nextOverride: number | null = null;
+    if (handicapToUpdate.useManualPhcp) {
+      const parsedManual = parseFloat(handicapToUpdate.manualPhcp.replace(',', '.'));
+      if (isNaN(parsedManual)) {
+        setError('Please enter a valid manual playing handicap');
+        return;
+      }
+      nextOverride = parsedManual;
+    }
+
     try {
       // Update global player handicap
       const playerResponse = await fetch(`/api/players?id=${handicapToUpdate.playerId}`, {
@@ -639,14 +663,20 @@ export default function EventDetails({ params }: { params: { id: string } }) {
         throw new Error('Failed to update player handicap');
       }
 
-      // Update current event member handicap
+      // Update current event member handicap and PHCP override
       const updatedTeams = event.teams.map(team => {
         if (team._id === handicapToUpdate.teamId) {
           return {
             ...team,
             members: team.members.map((member, idx) => {
               if (idx === handicapToUpdate.memberIndex) {
-                return { ...member, handicap: newHandicapValue };
+                const updated: EventTeamMember = { ...member, handicap: newHandicapValue };
+                if (nextOverride !== null) {
+                  updated.playingHandicapOverride = nextOverride;
+                } else {
+                  delete updated.playingHandicapOverride;
+                }
+                return updated;
               }
               return member;
             })
@@ -1307,16 +1337,26 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                                     <div className="flex items-center gap-2">
                                       <span className="text-sm text-black">{member.handicap ?? playerDetails.handicap}</span>
                                       <button
-                                        onClick={() => handleUpdateHandicapClick(
-                                          member.playerId,
-                                          playerDetails.name,
-                                          member.handicap ?? playerDetails.handicap,
-                                          playerDetails.gender,
-                                          team._id,
-                                          idx
-                                        )}
+                                        onClick={() => {
+                                          const selectedTee = availableTees.find(t => t.name === member.tee);
+                                          const coursePar = event?.course?.holes?.reduce((sum, hole) => sum + hole.par, 0) || 0;
+                                          const memberHandicap = member.handicap ?? playerDetails.handicap;
+                                          const suggestedManual = selectedTee && coursePar && event?.handicapAllowance
+                                            ? calculatePlayingHandicap(memberHandicap, selectedTee.slope, selectedTee.cr, coursePar, event.handicapAllowance)
+                                            : null;
+                                          handleUpdateHandicapClick(
+                                            member.playerId,
+                                            playerDetails.name,
+                                            memberHandicap,
+                                            playerDetails.gender,
+                                            team._id,
+                                            idx,
+                                            typeof member.playingHandicapOverride === 'number' ? member.playingHandicapOverride : null,
+                                            suggestedManual
+                                          );
+                                        }}
                                         className="text-gray-400 hover:text-blue-600 transition-colors"
-                                        title="Edit handicap index"
+                                        title="Edit handicap"
                                       >
                                         <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
@@ -1349,17 +1389,25 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                                       const selectedTee = availableTees.find(t => t.name === member.tee);
                                       const coursePar = event?.course?.holes?.reduce((sum, hole) => sum + hole.par, 0) || 0;
                                       const memberHandicap = member.handicap ?? playerDetails.handicap;
-                                      if (!selectedTee || !coursePar || !event?.handicapAllowance) {
+                                      const resolved = resolvePlayingHandicap({
+                                        override: typeof member.playingHandicapOverride === 'number' ? member.playingHandicapOverride : null,
+                                        handicapIndex: memberHandicap,
+                                        slope: selectedTee?.slope ?? null,
+                                        courseRating: selectedTee?.cr ?? null,
+                                        par: coursePar || null,
+                                        handicapAllowance: event?.handicapAllowance ?? 100,
+                                      });
+                                      if (resolved.value === null) {
                                         return <span className="text-sm text-gray-400">-</span>;
                                       }
-                                      const playingHcp = calculatePlayingHandicap(
-                                        memberHandicap,
-                                        selectedTee.slope,
-                                        selectedTee.cr,
-                                        coursePar,
-                                        event.handicapAllowance
+                                      return (
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-sm font-medium text-black">{resolved.value}</span>
+                                          {resolved.isManual && (
+                                            <span className="text-[10px] uppercase tracking-wide bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded">Manual</span>
+                                          )}
+                                        </div>
                                       );
-                                      return <span className="text-sm font-medium text-black">{playingHcp}</span>;
                                     })()}
                                   </td>
                                   <td className="px-6 py-4 whitespace-nowrap">
@@ -1653,7 +1701,7 @@ export default function EventDetails({ params }: { params: { id: string } }) {
         {isUpdateHandicapModalOpen && handicapToUpdate && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
             <div className="bg-white rounded-lg p-6 w-full max-w-lg">
-              <h2 className="text-xl font-bold text-gray-900 mb-4">Update Handicap Index</h2>
+              <h2 className="text-xl font-bold text-gray-900 mb-4">Update Handicap</h2>
               <p className="text-sm text-gray-600 mb-4">Updating handicap for <span className="font-medium">{handicapToUpdate.name}</span></p>
               <div className="mb-4">
                 <label className="block text-sm font-medium text-gray-700 mb-2">Handicap Index</label>
@@ -1666,6 +1714,31 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                   autoFocus
                 />
                 <p className="mt-1 text-xs text-gray-500">Current: {handicapToUpdate.currentHandicap}</p>
+              </div>
+
+              <div className="mb-4 p-3 border border-gray-200 rounded-md bg-gray-50">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={handicapToUpdate.useManualPhcp}
+                    onChange={(e) => setHandicapToUpdate({ ...handicapToUpdate, useManualPhcp: e.target.checked })}
+                    className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                  />
+                  <span className="text-sm font-medium text-gray-700">Set manual playing handicap (skip formula)</span>
+                </label>
+                {handicapToUpdate.useManualPhcp && (
+                  <div className="mt-3">
+                    <input
+                      type="text"
+                      value={handicapToUpdate.manualPhcp}
+                      onChange={(e) => setHandicapToUpdate({ ...handicapToUpdate, manualPhcp: e.target.value })}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !loadingEvents) handleUpdateHandicap(); }}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900"
+                      placeholder="Manual playing handicap"
+                    />
+                    <p className="mt-1 text-xs text-gray-500">Manual PHCP ignores tee, course rating, slope, par, and allowance for this event only.</p>
+                  </div>
+                )}
               </div>
 
               {/* Future Events Section */}
@@ -1682,7 +1755,8 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                     {futureEvents.map((futureEvent) => {
                       const eventKey = `${futureEvent._id}-${futureEvent.teamId}-${futureEvent.memberIndex}`;
                       const newHcpValue = handicapToUpdate ? parseFloat(handicapToUpdate.newHandicap.replace(',', '.')) : NaN;
-                      const newPlayingHcp = futureEvent.slope && futureEvent.cr && !isNaN(newHcpValue)
+                      const hasOverride = futureEvent.playingHandicapOverride !== null;
+                      const newPlayingHcp = !hasOverride && futureEvent.slope && futureEvent.cr && !isNaN(newHcpValue)
                         ? calculatePlayingHandicap(newHcpValue, futureEvent.slope, futureEvent.cr, futureEvent.par, futureEvent.handicapAllowance)
                         : null;
                       return (
@@ -1701,7 +1775,11 @@ export default function EventDetails({ params }: { params: { id: string } }) {
                             <div className="text-xs text-gray-500">
                               {new Date(futureEvent.date).toLocaleDateString()} • Team: {futureEvent.teamName}
                             </div>
-                            {futureEvent.tee ? (
+                            {hasOverride ? (
+                              <div className="text-xs text-gray-600 mt-1">
+                                Manual PHCP: {futureEvent.playingHandicapOverride}
+                              </div>
+                            ) : futureEvent.tee ? (
                               <div className="text-xs text-gray-600 mt-1">
                                 Playing HCP: {futureEvent.currentPlayingHcp}
                                 {newPlayingHcp !== null && newPlayingHcp !== futureEvent.currentPlayingHcp && (

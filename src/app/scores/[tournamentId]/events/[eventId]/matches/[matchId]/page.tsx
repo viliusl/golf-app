@@ -11,6 +11,7 @@ interface EventTeamMember {
   playerId: string;
   handicap?: number;
   tee?: string;
+  playingHandicapOverride?: number;
 }
 
 interface EventTeam {
